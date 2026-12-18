@@ -17,8 +17,8 @@ struct ChameleonUltraApp: App {
                 .preferredColorScheme(ColorSchemePreference.current)
                 // Widget deep link: chameleonultra://activate/N
                 .onOpenURL { url in
-                    guard url.scheme == "chameleonultra", url.host == "activate",
-                          let slot = Int(url.lastPathComponent), (0..<8).contains(slot) else { return }
+                    guard url.scheme == "chameleonultragf", url.host == "activate",
+                          let slot = Int(url.lastPathComponent), (0..<16).contains(slot) else { return }
                     Task { await app.activateSlot(slot) }
                 }
                 // Any appearance/language change rebuilds the tree so every
@@ -43,23 +43,41 @@ struct RootTabView: View {
     @EnvironmentObject var app: AppModel
 
     var body: some View {
-        TabView {
+        TabView(selection: $app.selectedTab) {
             NavigationStack { HomeEntryPoint() }
                 .tabItem { Label(L10n.t("Home"), systemImage: "house.fill") }
+                .tag(0)
 
             NavigationStack { ReadCardView() }
                 .tabItem { Label(L10n.t("Read"), systemImage: "creditcard.viewfinder") }
                 .disabled(!app.isConnected)
+                .tag(1)
 
             NavigationStack { SavedCardsView() }
                 .tabItem { Label(L10n.t("Cards"), systemImage: "rectangle.stack.fill") }
+                .tag(2)
 
             NavigationStack { WriteCardView() }
                 .tabItem { Label(L10n.t("Write"), systemImage: "square.and.pencil") }
                 .disabled(!app.isConnected)
+                .tag(3)
 
             NavigationStack { SettingsView() }
                 .tabItem { Label(L10n.t("Settings"), systemImage: "gearshape.fill") }
+                .tag(4)
+        }
+        .appToast()
+        .tabBarMinimizeBehaviorIfAvailable()
+    }
+}
+
+extension View {
+    /// iOS 26: the tab bar collapses on scroll like other system surfaces.
+    @ViewBuilder func tabBarMinimizeBehaviorIfAvailable() -> some View {
+        if #available(iOS 26.0, *) {
+            self.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
         }
     }
 }
@@ -98,6 +116,7 @@ struct HomeEntryPoint: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .foregroundStyle(.primary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)

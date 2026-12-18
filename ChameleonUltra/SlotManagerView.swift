@@ -16,9 +16,9 @@ struct SlotManagerView: View {
     var body: some View {
         List {
             if let error {
-                Section { Text(error).foregroundStyle(.red) }
+                Section { Text(error).foregroundStyle(.primary) }
             }
-            ForEach(0..<8, id: \.self) { slot in
+            ForEach(0..<app.slotCount, id: \.self) { slot in
                 Section {
                     slotRow(slot, frequency: .hf)
                     slotRow(slot, frequency: .lf)
@@ -30,7 +30,7 @@ struct SlotManagerView: View {
                                 : "\(L10n.t("Slot")) \(slot)")
                         if !app.slotAliases[slot].isEmpty {
                             Text(app.slotAliases[slot])
-                                .foregroundStyle(themeAccent)
+                                .foregroundStyle(.primary)
                         }
                         Spacer(minLength: 0)
                         Button {
@@ -63,6 +63,7 @@ struct SlotManagerView: View {
                     Task {
                         do {
                             try await app.communicator?.deleteSlotInfo(slot, frequency: frequency)
+                            app.clearSlotCard(slot)
                             try await app.refreshSlots()
                         } catch { self.error = error.localizedDescription }
                     }
@@ -128,7 +129,7 @@ struct SlotManagerView: View {
                         } label: {
                             Label(L10n.t("Clear"), systemImage: "xmark")
                         }
-                        .tint(themeAccent)
+                        .foregroundStyle(.primary)
                     }
                 } label: {
                     // unconfigured slots always show "无卡片", never blank
@@ -146,6 +147,7 @@ struct SlotManagerView: View {
                             do {
                                 try await app.communicator?.enableSlot(slot, frequency: frequency, status: newValue)
                                 try await app.refreshSlots()
+                                Haptics.selection()
                             } catch { self.error = error.localizedDescription }
                         }
                     }))
@@ -161,6 +163,7 @@ struct SlotManagerView: View {
                         do {
                             try await app.communicator?.setSlotType(slot, type: newType)
                             try await app.communicator?.setDefaultDataToSlot(slot, type: newType)
+                            app.clearSlotCard(slot)
                             try await app.refreshSlots()
                         } catch { self.error = error.localizedDescription }
                         busySlot = nil
@@ -181,7 +184,7 @@ struct SlotManagerView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
                         .background(themeAccent.opacity(0.15), in: Capsule())
-                        .foregroundStyle(themeAccent)
+                        .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
 

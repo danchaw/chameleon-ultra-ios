@@ -19,8 +19,8 @@ struct SettingsView: View {
     static let appBoolKeys = ["autoScan", "autoConnectFirst"]
     static let settingsMagic = "chameleon-ultra-ios-settings"
 
-    /// Exports app settings and — when a device is connected — the live
-    /// device settings too, in a dedicated `.cusettings` format.
+    /// Exports app settings only — device-side settings live on the device
+    /// itself and are deliberately not part of the file.
     private func exportSettings() async {
         var appDict: [String: Any] = [:]
         for key in Self.appStringKeys {
@@ -29,20 +29,7 @@ struct SettingsView: View {
         for key in Self.appBoolKeys {
             appDict[key] = UserDefaults.standard.bool(forKey: key)
         }
-        var dict: [String: Any] = ["format": Self.settingsMagic, "version": 2, "app": appDict]
-
-        if app.isConnected, let c = app.communicator {
-            var device: [String: Any] = [:]
-            if let mode = try? await c.getAnimationMode() { device["animation"] = mode.rawValue }
-            if let wake = try? await c.getSleepTimeout() { device["wakeTime"] = wake }
-            if let threshold = try? await c.getLongPressThreshold() { device["longPressThreshold"] = threshold }
-            if let pairing = try? await c.isBLEPairEnabled() { device["pairing"] = pairing }
-            if let a = try? await c.getButtonConfig(.a, long: false) { device["aPress"] = a.rawValue }
-            if let b = try? await c.getButtonConfig(.b, long: false) { device["bPress"] = b.rawValue }
-            if let al = try? await c.getButtonConfig(.a, long: true) { device["aLongPress"] = al.rawValue }
-            if let bl = try? await c.getButtonConfig(.b, long: true) { device["bLongPress"] = bl.rawValue }
-            if !device.isEmpty { dict["device"] = device }
-        }
+        let dict: [String: Any] = ["format": Self.settingsMagic, "version": 2, "app": appDict]
 
         guard JSONSerialization.isValidJSONObject(dict),
               let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]) else { return }
@@ -70,31 +57,9 @@ struct SettingsView: View {
             if let value = appDict["autoConnectFirst"] as? Bool { autoConnectFirst = value }
         }
 
-        var appliedDevice = false
-        if let device = dict["device"] as? [String: Any], app.isConnected, let c = app.communicator {
-            if let raw = device["animation"] as? Int, let mode = AnimationSetting(rawValue: UInt8(raw)) {
-                try? await c.setAnimationMode(mode)
-            }
-            if let wake = device["wakeTime"] as? Int { try? await c.setSleepTimeout(wake) }
-            if let threshold = device["longPressThreshold"] as? Int { try? await c.setLongPressThreshold(threshold) }
-            if let pairing = device["pairing"] as? Bool { try? await c.setBLEPairEnabled(pairing) }
-            let buttonMap: [(String, ButtonType, Bool)] = [
-                ("aPress", .a, false), ("bPress", .b, false),
-                ("aLongPress", .a, true), ("bLongPress", .b, true),
-            ]
-            for (key, type, long) in buttonMap {
-                if let raw = device[key] as? Int, let mode = ButtonConfig(rawValue: UInt8(raw)) {
-                    try? await c.setButtonConfig(type, mode: mode, long: long)
-                }
-            }
-            appliedDevice = true
-        }
-
-        message = appliedDevice
-            ? "\(L10n.t("Settings imported")) · \(L10n.t("Device settings applied"))"
-            : (dict["device"] != nil
-                ? "\(L10n.t("Settings imported")) · \(L10n.t("Device not connected — app settings only"))"
-                : L10n.t("Settings imported"))
+        // A "device" section in older exports is ignored on purpose: device
+        // settings are managed live on the device page now.
+        message = L10n.t("Settings imported")
     }
 
     /// Shown in About; reads the real bundle version so it never drifts.
@@ -122,6 +87,7 @@ struct SettingsView: View {
                     Spacer()
                     ForEach(themeColors, id: \.hex) { color in
                         Button {
+                            if themeColor != color.hex { Haptics.selection() }
                             themeColor = color.hex
                         } label: {
                             Circle()
@@ -141,20 +107,11 @@ struct SettingsView: View {
                 }
             }
 
-            if app.isConnected {
-                Section(L10n.t("Device")) {
-                    NavigationLink {
-                        DeviceSettingsView()
-                    } label: {
-                        AccentLabel(L10n.t("Device settings"), "gearshape.2")
-                    }
-                }
-            }
-
             Section(L10n.t("Connection")) {
                 Toggle(L10n.t("Auto scan devices"), isOn: $autoScan)
                 Toggle(L10n.t("Auto connect first device"), isOn: $autoConnectFirst)
             }
+
 
             Section {
                 Button {
@@ -172,7 +129,7 @@ struct SettingsView: View {
             } header: {
                 Text(L10n.t("Settings management"))
             } footer: {
-                Text("\(L10n.t("App settings")) + \(L10n.t("Device settings")) · .cusettings")
+                Text("\(L10n.t("App settings")) · .cusettings")
             }
 
             if let message {
@@ -186,6 +143,7 @@ struct SettingsView: View {
                     LogsView()
                 } label: {
                     AccentLabel(L10n.t("Protocol log"), "doc.text.magnifyingglass")
+                        .foregroundStyle(.primary)
                 }
                 // Button + open URL, not Link: Link would tint the text with
                 // the accent colour; only the icon should follow the theme.
@@ -234,6 +192,7 @@ struct DeviceSettingsView: View {
 
     var body: some View {
         Form {
+            mochaPollingSection
             if let currentAnimation = animation {
                 Picker(L10n.t("LED animation"), selection: Binding(
                     get: { animation ?? currentAnimation },
@@ -305,7 +264,7 @@ struct DeviceSettingsView: View {
                 }
             }
             if let error {
-                Section { Text(error).foregroundStyle(.red) }
+                Section { Text(error).foregroundStyle(.primary) }
             }
         }
         .navigationTitle(L10n.t("Device settings"))
@@ -320,7 +279,12 @@ struct DeviceSettingsView: View {
         }
         .alert(L10n.t("Factory reset?"), isPresented: $confirmFactoryReset) {
             Button(L10n.t("Factory reset (erases everything)"), role: .destructive) {
-                Task { try? await app.communicator?.factoryReset() }
+                Task {
+                    try? await app.communicator?.factoryReset()
+                    // every slot is physically blank now — the fence ledger
+                    // must forget its claims or fences will skip forever
+                    app.clearAllSlotCards()
+                }
             }
             Button(L10n.t("Cancel"), role: .cancel) {}
         } message: {
@@ -336,6 +300,108 @@ struct DeviceSettingsView: View {
             aLongPress = try? await communicator.getButtonConfig(.a, long: true)
             bLongPress = try? await communicator.getButtonConfig(.b, long: true)
             longPressThreshold = try? await communicator.getLongPressThreshold()
+            // Custom-firmware slot polling panel
+            if app.mochaSupported, let cfg = try? await communicator.getPollingConfig() {
+                mochaEnabled = cfg.enabled
+                mochaInterval = cfg.intervalMs
+                mochaSkipMask = cfg.skipMask
+            }
+        }
+    }
+
+    // MARK: Mocha slot-polling panel (custom firmware only)
+    @State private var mochaEnabled = false
+    @State private var mochaInterval = 1000
+    @State private var mochaSkipMask = 0
+
+    @ViewBuilder
+    private var mochaPollingSection: some View {
+        if app.mochaSupported {
+            Section {
+                Toggle(L10n.t("Field-triggered slot polling"), isOn: Binding(
+                    get: { mochaEnabled },
+                    set: { on in
+                        mochaEnabled = on
+                        Haptics.light()
+                        Task {
+                            do { try await app.communicator?.setPollingEnabled(on) }
+                            catch { app.lastError = error.localizedDescription }
+                        }
+                    }))
+                if mochaEnabled {
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text(L10n.t("Slow"))
+                                .font(.caption2).foregroundStyle(.secondary)
+                            Spacer()
+                            Text(L10n.t("Fast"))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Slider(value: Binding(
+                            get: { Double(5100 - mochaInterval) },
+                            set: { mochaInterval = Int(5100 - $0); scheduleIntervalSync() }),
+                               in: 100...5000, step: 100)
+                    }
+                    HStack {
+                        Text(L10n.t("Interval"))
+                        Spacer()
+                        Text("\(mochaInterval) ms").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    // Per-slot skip chips
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L10n.t("Slots polled"))
+                            .font(.subheadline)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 8), spacing: 6) {
+                            ForEach(0..<app.slotCount, id: \.self) { slot in
+                                let skipped = (mochaSkipMask >> slot) & 1 == 1
+                                Button {
+                                    mochaSkipMask ^= (1 << slot)
+                                    Haptics.light()
+                                    scheduleSkipSync()
+                                } label: {
+                                    Text("\(slot + 1)")
+                                        .font(.footnote.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                }
+                                .buttonStyle(.bordered)
+                                .foregroundStyle(.primary)
+                                .tint(skipped ? .gray.opacity(0.35) : .green)
+                            }
+                        }
+                        Text(L10n.t("Tap a slot to keep it out of the rotation"))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text(L10n.t("Device-side polling"))
+            } footer: {
+                Text(L10n.t("Polling runs inside the firmware: while a reader field is present the device cycles its enabled slots, stops on a match and restores the original slot when the reader leaves."))
+            }
+        }
+    }
+
+    private static var intervalSyncTask: Task<Void, Never>?
+    private func scheduleIntervalSync() {
+        Self.intervalSyncTask?.cancel()
+        let ms = mochaInterval
+        Self.intervalSyncTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            do { try await app.communicator?.setPollingIntervalMs(ms) }
+            catch { app.lastError = error.localizedDescription }
+        }
+    }
+
+    private static var skipSyncTask: Task<Void, Never>?
+    private func scheduleSkipSync() {
+        Self.skipSyncTask?.cancel()
+        let mask = mochaSkipMask
+        Self.skipSyncTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            do { try await app.communicator?.setPollingSkipMask(mask) }
+            catch { app.lastError = error.localizedDescription }
         }
     }
 
@@ -381,7 +447,7 @@ struct LogsView: View {
                 if let statusMessage {
                     Text("✓ " + statusMessage)
                         .font(.caption)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.primary)
                         .padding(.bottom, 6)
                 }
                 ForEach(Array(app.logLines.enumerated().reversed()), id: \.offset) { _, line in
@@ -479,7 +545,7 @@ struct LogArchivesView: View {
                     } label: {
                         Text(L10n.t("Delete all archives?"))
                             .font(.footnote)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
                 }

@@ -220,6 +220,57 @@ final class ChameleonCommunicator {
         Int(try await sendCmd(.getActiveSlot).data.first ?? 0)
     }
 
+    // MARK: - Mocha firmware slot-polling control (opcodes 1100-1108)
+    // Official firmware answers these with STATUS_INVALID_CMD (0x67), which
+    // `sendCmd` surfaces as an error -> callers treat them as "unsupported".
+    struct MochaPollingConfig: Equatable {
+        var enabled: Bool
+        var intervalMs: Int
+        var skipMask: Int      // bit i = slot i skipped while polling
+    }
+
+    /// Returns e.g. "Mocha/1;slots=16;base=5c99d4a" on the custom firmware,
+    /// "" on official firmware (status != STATUS_SUCCESS or empty payload).
+    func getMochaIdentity() async throws -> String {
+        let resp = try await sendCmd(.getMochaIdentity, timeout: 2, retryOnTimeout: false)
+        guard resp.status == 0x68, !resp.data.isEmpty else { return "" }
+        return String(bytes: resp.data, encoding: .utf8) ?? ""
+    }
+
+    func getPollingConfig() async throws -> MochaPollingConfig {
+        let en = try await sendCmd(.getPollingEnable, timeout: 2, retryOnTimeout: false)
+        let iv = try await sendCmd(.getPollingInterval, timeout: 2, retryOnTimeout: false)
+        let sk = try await sendCmd(.getSlotPollingSkip, timeout: 2, retryOnTimeout: false)
+        guard en.status == 0x68, iv.status == 0x68, sk.status == 0x68 else {
+            throw ChameleonError.invalidResponse("getPollingConfig")
+        }
+        return MochaPollingConfig(enabled: en.data.first == 1,
+                                  intervalMs: iv.data.count >= 2 ? Int(iv.data.readU16(at: 0)) : 0,
+                                  skipMask: sk.data.count >= 2 ? Int(sk.data.readU16(at: 0)) : 0)
+    }
+
+    func setPollingEnabled(_ on: Bool) async throws {
+        let resp = try await sendCmd(.setPollingEnable, data: Data([on ? 1 : 0]), timeout: 2, retryOnTimeout: false)
+        guard resp.status == 0x68 || resp.status == 0 else {
+            throw ChameleonError.invalidResponse("setPollingEnable status \(resp.status)")
+        }
+    }
+
+    func setPollingIntervalMs(_ ms: Int) async throws {
+        let v = min(max(ms, 100), 5000)
+        let resp = try await sendCmd(.setPollingInterval, data: Data([UInt8(v >> 8), UInt8(v & 0xFF)]), timeout: 2, retryOnTimeout: false)
+        guard resp.status == 0x68 || resp.status == 0 else {
+            throw ChameleonError.invalidResponse("setPollingInterval status \(resp.status)")
+        }
+    }
+
+    func setPollingSkipMask(_ mask: Int) async throws {
+        let resp = try await sendCmd(.setSlotPollingSkip, data: Data([UInt8((mask >> 8) & 0xFF), UInt8(mask & 0xFF)]), timeout: 2, retryOnTimeout: false)
+        guard resp.status == 0x68 || resp.status == 0 else {
+            throw ChameleonError.invalidResponse("setSlotPollingSkip status \(resp.status)")
+        }
+    }
+
     func setSlotType(_ slot: Int, type: TagType) async throws {
         try await sendCmd(.setSlotTagType, data: Data([UInt8(slot)] + type.rawValue.bytesBE))
     }
@@ -237,13 +288,17 @@ final class ChameleonCommunicator {
     }
 
 
+    /// Mocha firmware exposes up to 16 slots (official firmware: 8). Parse
+    /// defensively and always return fixed-size arrays so UI indices are safe.
+    static let maxSlotCount = 16
+
     func getSlotTagNames() async throws -> [SlotNames] {
         let data = try await sendCmd(.getAllSlotNicks).data
-        var slots = Array(repeating: SlotNames(), count: 8)
+        var slots = Array(repeating: SlotNames(), count: Self.maxSlotCount)
         let bytes = [UInt8](data)
         var i = 0
         var index = 0
-        while i < bytes.count && index < 8 {
+        while i < bytes.count && index < Self.maxSlotCount {
             let hfLen = Int(bytes[i]); i += 1
             if hfLen > 0 && i + hfLen <= bytes.count {
                 slots[index].hf = String(bytes: bytes[i..<(i + hfLen)], encoding: .utf8) ?? ""
@@ -277,7 +332,7 @@ final class ChameleonCommunicator {
         let data = try await sendCmd(.getSlotInfo).data
         var tags: [SlotTypes] = []
         var index = 0
-        for _ in 0..<8 {
+        for _ in 0..<Self.maxSlotCount {
             guard index + 4 <= data.count else { break }
             tags.append(SlotTypes(hf: TagType(rawValue: data.readU16(at: index)) ?? .unknown,
                                   lf: TagType(rawValue: data.readU16(at: index + 2)) ?? .unknown))
@@ -289,7 +344,7 @@ final class ChameleonCommunicator {
     func getEnabledSlots() async throws -> [EnabledSlotInfo] {
         let data = try await sendCmd(.getEnabledSlots).data
         var slots: [EnabledSlotInfo] = []
-        for slot in 0..<8 {
+        for slot in 0..<Self.maxSlotCount {
             slots.append(EnabledSlotInfo(hf: slot * 2 < data.count && data[data.startIndex + slot * 2] != 0,
                                          lf: slot * 2 + 1 < data.count && data[data.startIndex + slot * 2 + 1] != 0))
         }
@@ -518,6 +573,20 @@ final class ChameleonCommunicator {
 
     func setMf1DetectionStatus(_ enabled: Bool) async throws {
         try await sendCmd(.mf1SetDetectionEnable, data: Data([enabled ? 1 : 0]))
+    }
+
+    func isMf1DetectionEnabled() async throws -> Bool {
+        try await sendCmd(.mf1GetDetectionStatus).data.first == 1
+    }
+
+    /// How many times a reader has tried to authenticate against the
+    /// currently emulated card. The firmware counts the HF side itself — the
+    /// BLE link carries no field events — so the app samples this counter to
+    /// learn that a reader is working on the card right now.
+    func getMf1DetectionCount() async throws -> Int {
+        let data = try await sendCmd(.mf1GetDetectionCount).data
+        guard data.count >= 4 else { return 0 }
+        return Int(data.readU32(at: 0))
     }
 
 

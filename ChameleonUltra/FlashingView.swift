@@ -63,8 +63,12 @@ struct FlashingView: View {
 
                 if let status {
                     GlassCard {
-                        Label(status, systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                        Label {
+                            Text(status).foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
                     }
                 }
 
@@ -103,6 +107,7 @@ struct FlashingView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
+                            .foregroundStyle(.primary)
                         }
                     }
                 }
@@ -197,7 +202,7 @@ struct FlashingView: View {
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                     .background(.orange.opacity(0.2), in: Capsule())
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(.primary)
                             }
                         }
                     }
@@ -218,7 +223,7 @@ struct FlashingView: View {
                                   systemImage: "arrow.down.circle.fill")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .lgTile(prominent: true)
                         .disabled(busyPhase != .idle)
                     } else {
                         Button {
@@ -229,6 +234,7 @@ struct FlashingView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .foregroundStyle(.primary)
                         .disabled(busyPhase != .idle)
                     }
 
@@ -241,6 +247,7 @@ struct FlashingView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .foregroundStyle(.primary)
                 } else if let checkError = firmware.checkError {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(checkError, systemImage: "wifi.exclamationmark")
@@ -252,6 +259,7 @@ struct FlashingView: View {
                             Label(L10n.t("Retry"), systemImage: "arrow.clockwise")
                         }
                         .buttonStyle(.bordered)
+                        .foregroundStyle(.primary)
                     }
                 }
 
@@ -264,6 +272,7 @@ struct FlashingView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .foregroundStyle(.primary)
                 // unified accent color
                 .disabled(busyPhase != .idle)
 
@@ -274,6 +283,7 @@ struct FlashingView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+                .foregroundStyle(.primary)
                 .disabled(busyPhase != .idle)
             }
         }
@@ -303,7 +313,7 @@ struct FlashingView: View {
                             Label(L10n.t("Select firmware package"), systemImage: "folder")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .lgTile(prominent: true)
                     }
                 } else {
                     SegmentedProgress(progress: app.dfuProgress ?? 0)
@@ -450,7 +460,7 @@ struct FlashingView: View {
                         Label(L10n.t("Flash this firmware"), systemImage: "bolt.fill")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .lgTile(prominent: true)
                     .disabled(busyPhase != .idle || stagedFirmware == nil)
                 } else {
                     if let fatal = report.fatal {
@@ -478,9 +488,13 @@ struct FlashingView: View {
 
                     Divider()
 
-                    Label(L10n.t("Force flash (unsafe)"), systemImage: "exclamationmark.triangle.fill")
+                    Label {
+                        Text(L10n.t("Force flash (unsafe)")).foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                    }
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.red)
                     Button(role: .destructive) {
                         forceArmed = true
                         showFlashConfirm = true
@@ -489,6 +503,7 @@ struct FlashingView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .foregroundStyle(.primary)
                     .tint(.red)
                     .disabled(busyPhase != .idle || stagedFirmware == nil)
                 }
@@ -510,7 +525,7 @@ struct FlashingView: View {
                 .font(.footnote)
             Text(text)
                 .font(.footnote)
-                .foregroundStyle(ok ? Color.primary : Color.red)
+                .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

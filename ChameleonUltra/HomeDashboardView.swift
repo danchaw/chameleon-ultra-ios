@@ -1,44 +1,52 @@
 import SwiftUI
+import UIKit
 
 /// Connected dashboard (port of `gui/page/home.dart`).
 struct HomeDashboardView: View {
     @EnvironmentObject var app: AppModel
+    @Environment(\.themeAccent) private var accent
     @State private var showEmulatorSettings = false
     @State private var showRenameAlert = false
     @State private var renameText = ""
     @State private var refreshTask: Task<Void, Never>?
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                deviceCard
-                GlassCard { SlotChanger() }
-                quickActions
+        LGMorphScope {
+            List {
+                heroSection
+                slotsSection
+                fenceSection
+                moreSection
             }
-            .padding()
+            .navigationTitle(L10n.t("Device"))
+            .navigationBarTitleDisplayMode(.large)
         }
-        .navigationTitle("Chameleon \(app.deviceType.displayName)")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                // Back to the device list; the connection stays alive.
+                // Back/status capsule at the far left. NO hand-built glass
+                // here: the bar (iOS 26) draws ONE system capsule around the
+                // label — our own lgChip on top used to read as "two layers".
                 Button {
                     app.showDeviceList = true
                 } label: {
-                    Image(systemName: "chevron.left")
+                    principalChipLabel
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(role: .destructive) {
-                    app.disconnect()
-                } label: {
-                    Image(systemName: "xmark.circle")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                // One system capsule, two segments — let the bar own the
+                // spacing instead of a hand-tuned HStack, so the rhythm
+                // matches every other toolbar in the app.
                 Button {
                     refresh()
                 } label: {
                     Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(accent)
+                }
+                Button {
+                    app.disconnect()
+                } label: {
+                    Image(systemName: "xmark.circle")
+                        .foregroundStyle(accent)
                 }
             }
         }
@@ -50,53 +58,156 @@ struct HomeDashboardView: View {
             Button(L10n.t("Save")) { app.setDeviceNickname(renameText) }
             Button(L10n.t("Cancel"), role: .cancel) { }
         }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .refreshable {
+            Haptics.light()
+            refresh()
+            try? await Task.sleep(nanoseconds: 600_000_000)
+        }
         .onAppear { refresh() }
         .onDisappear { refreshTask?.cancel() }
     }
 
-    private var deviceCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 16) {
-                    DeviceImageView(device: app.deviceType)
-                        .frame(height: 88)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "battery")
-                                .foregroundStyle(.tint)
-                            Text(app.displayDeviceName)
-                                .font(.headline)
-                            Button {
-                                renameText = app.deviceNickname
-                                showRenameAlert = true
-                            } label: {
-                                Image(systemName: "pencil.line")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+    /// Electronic fence: entering a mapped region auto-loads its card.
+    /// Fence as native rows; its verdict lives in the section footer, always
+    /// readable, never inside a hand-built card.
+    private var fenceSection: some View {
+        Section {
+            Toggle(L10n.t("Enable geofence"), isOn: Binding(
+                get: { UserDefaults.standard.bool(forKey: GeofenceManager.enabledKey) },
+                set: {
+                    UserDefaults.standard.set($0, forKey: GeofenceManager.enabledKey)
+                    Haptics.selection()
+                    // Turning the fence on is user intent — the probe must not
+                    // be swallowed by the 30 s trigger dedupe.
+                    app.geofence.refreshMonitoring(force: $0)
+                }
+            ))
+            if UserDefaults.standard.bool(forKey: GeofenceManager.enabledKey) {
+                Toggle(L10n.t("Allow background triggers"), isOn: Binding(
+                    get: { app.geofence.hasAlwaysAccess },
+                    set: { want in
+                        if want {
+                            app.geofence.requestAlwaysAuthorization()
+                        } else {
+                            // iOS cannot revoke Always programmatically — send the
+                            // user to the Settings page for this app
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(L10n.t("Rename device"))
-                        }
-                        Text("Chameleon \(app.deviceType.displayName)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let battery = app.battery {
-                            Text("\(battery.percent)% · \(String(format: "%.2f", Double(battery.voltage) / 1000)) V")
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.green)
                         }
                     }
-                    Spacer()
+                ))
+                NavigationLink {
+                    GeoRegionsView()
+                } label: {
+                    HStack {
+                        Text(L10n.t("Manage regions"))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(String(format: L10n.t("%d"), GeoRegionStore.load().count))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-
-                Divider()
-
-                infoRow(L10n.t("Firmware"), app.firmwareVersion.map { numToVersionCode($0) } ?? "—")
-                if !app.gitCommit.isEmpty {
-                    infoRow("Git", String(app.gitCommit.prefix(12)))
+            }
+        } header: {
+            Text(L10n.t("Electronic fence"))
+        } footer: {
+            HStack(alignment: .top) {
+                Text(app.geofence.statusText)
+                Spacer(minLength: 8)
+                Button(L10n.t("Check now")) {
+                    app.geofence.refreshMonitoring(force: true)
                 }
-                infoRow(L10n.t("Chip ID"), app.chipID)
-                infoRow(L10n.t("BLE address"), app.bleAddress)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+            }
+        }
+    }
+
+    /// Dot + chevron + name + battery strip for the principal capsule. The
+    /// capsule background stays neutral; only the chevron ("back" icon) picks
+    /// up the theme tint. Refresh + exit share one other neutral capsule.
+    private var principalChipLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "chevron.left")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(accent)
+            Circle()
+                .fill(.green)
+                .frame(width: 7, height: 7)
+            Text(app.displayDeviceName)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if let battery = app.battery {
+                Text("\(battery.percent)%")
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lgNumber()
+                    .appleSpring(value: battery.percent)
+            }
+        }
+    }
+
+    /// Hero: what is connected and how it is doing — one glance, large type.
+    private var heroSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                DeviceImageView(device: app.deviceType)
+                    .frame(width: 56, height: 72)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(app.displayDeviceName)
+                            .font(.title2.bold())
+                            .lineLimit(1)
+                        Button {
+                            renameText = app.deviceNickname
+                            showRenameAlert = true
+                        } label: {
+                            Image(systemName: "pencil.line")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.t("Rename device"))
+                    }
+                    Text("Chameleon \(app.deviceType.displayName)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let battery = app.battery {
+                        HStack(spacing: 5) {
+                            Image(systemName: "battery.75")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                            Text("\(battery.percent)% · \(String(format: "%.2f", Double(battery.voltage) / 1000)) V")
+                                .font(.subheadline.weight(.medium).monospacedDigit())
+                        }
+                        .foregroundStyle(.primary)
+                        .appleSpring(value: battery.percent)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 2)
+
+            infoRow(L10n.t("Firmware"), app.firmwareVersion.map { numToVersionCode($0) } ?? "—")
+            if !app.gitCommit.isEmpty {
+                infoRow("Git", String(app.gitCommit.prefix(12)))
+            }
+            infoRow(L10n.t("Chip ID"), app.chipID)
+            infoRow(L10n.t("BLE address"), app.bleAddress)
+        }
+    }
+
+    /// Direct manipulation stays on the home screen: tap a slot, it activates.
+    private var slotsSection: some View {
+        Section(header: Text(L10n.t("Card slots"))) {
+            SlotChanger()
+                .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
+            NavigationLink { SlotManagerView() } label: {
+                Label { Text(L10n.t("Slot manager")).foregroundStyle(.primary) }
+                    icon: { Image(systemName: "square.grid.3x3.fill") }
             }
         }
     }
@@ -112,44 +223,26 @@ struct HomeDashboardView: View {
         .font(.subheadline)
     }
 
-    private var quickActions: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-            NavigationLink {
-                SlotManagerView()
-            } label: {
-                actionTile(L10n.t("Slot manager"), "square.grid.3x3.fill")
+    /// Everything that is not a core job, one level deeper — native rows.
+    private var moreSection: some View {
+        Section(header: Text(L10n.t("More in the app"))) {
+            NavigationLink { ToolsView() } label: {
+                Label { Text(L10n.t("Tools")).foregroundStyle(.primary) }
+                    icon: { Image(systemName: "wrench.and.screwdriver.fill") }
             }
-            NavigationLink {
-                ToolsView()
-            } label: {
-                actionTile(L10n.t("Tools"), "wrench.and.screwdriver.fill")
+            Button { showEmulatorSettings = true } label: {
+                Label { Text(L10n.t("Emulator")).foregroundStyle(.primary) }
+                    icon: { Image(systemName: "waveform.path.ecg.rectangle") }
             }
-            Button {
-                showEmulatorSettings = true
-            } label: {
-                actionTile(L10n.t("Emulator"), "waveform.path.ecg.rectangle")
+            NavigationLink { FlashingView(embedded: true) } label: {
+                Label { Text(L10n.t("Firmware update")).foregroundStyle(.primary) }
+                    icon: { Image(systemName: "arrow.down.doc.fill") }
             }
-            NavigationLink {
-                FlashingView(embedded: true)
-            } label: {
-                actionTile(L10n.t("Firmware update"), "arrow.down.doc.fill")
+            NavigationLink { DeviceSettingsView() } label: {
+                Label { Text(L10n.t("Device settings")).foregroundStyle(.primary) }
+                    icon: { Image(systemName: "gearshape.2.fill") }
             }
         }
-        .buttonStyle(.plain)
-    }
-
-    private func actionTile(_ title: String, _ icon: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 26))
-                .foregroundStyle(.tint)
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func refresh() {
@@ -201,14 +294,18 @@ struct EmulatorSettingsSheet: View {
                     }
                 }
                 if let error {
-                    Section { Text(error).foregroundStyle(.red) }
+                    Section { Text(error).foregroundStyle(.primary) }
                 }
             }
             .navigationTitle(L10n.t("Emulator settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text(L10n.t("Done")).foregroundStyle(.primary)
+                    }
                 }
             }
             .task { await load() }

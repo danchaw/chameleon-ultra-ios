@@ -32,18 +32,19 @@ struct SavedCardsView: View {
                                 cardRow(card)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressableStyle(cornerRadius: 12, scales: false))
                     } else {
                     NavigationLink {
                         CardDetailView(card: card)
                     } label: {
                         cardRow(card)
                     }
+                    .buttonStyle(PressableStyle(cornerRadius: 12, scales: false))
                     .contextMenu {
                         Button {
                             var copy = card
                             copy.id = UUID()
-                            copy.name = card.name + " 副本"
+                            copy.name = card.name + " " + L10n.t("Copy")
                             store.add(copy)
                         } label: {
                             AccentLabel(L10n.t("Duplicate card"), "plus.square.on.square")
@@ -62,13 +63,20 @@ struct SavedCardsView: View {
             }
         }
         .searchable(text: $search, prompt: L10n.t("name, UID or type"))
+        .refreshable {
+            Haptics.light()
+            try? await app.refreshSlots()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
         .navigationTitle(L10n.t("Saved cards"))
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if selectMode {
                     Button(L10n.t("Cancel")) { exitSelectMode() }
+                        .foregroundStyle(.primary)
                 } else {
                     Button(L10n.t("Select")) { selectMode = true }
+                        .foregroundStyle(.primary)
                 }
             }
             ToolbarItem(placement: .topBarLeading) {
@@ -77,15 +85,18 @@ struct SavedCardsView: View {
                             ? L10n.t("Deselect all") : L10n.t("Select all")) {
                         toggleSelectAll()
                     }
+                    .foregroundStyle(.primary)
                     .disabled(filtered.isEmpty)
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                // One capsule, system-even segments — two lone trailing
+                // items used to sit inconsistently close.
                 if selectMode {
                     Button("\(L10n.t("Delete")) (\(selection.count))", role: .destructive) {
                         confirmBatchDelete = true
                     }
-                    .tint(themeAccent)
+                    .foregroundStyle(.primary)
                     .disabled(selection.isEmpty)
                 } else {
                     Button {
@@ -93,10 +104,6 @@ struct SavedCardsView: View {
                     } label: {
                         Image(systemName: "square.and.arrow.down.on.square")
                     }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if !selectMode {
                     NavigationLink {
                         DictionaryManagerView()
                     } label: {
@@ -116,7 +123,8 @@ struct SavedCardsView: View {
             DocumentPicker(contentTypes: [.json, UTType(filenameExtension: "bin") ?? .data, .data]) { url in
                 if let data = try? Data(contentsOf: url) {
                     let count = store.importCards(from: data)
-                    message = count > 0 ? "✓ \(count) \(L10n.t("Imported"))" : L10n.t("No compatible cards found in file")
+                    if count > 0 { app.toast("✓ \(count) \(L10n.t("Imported"))") }
+                    else { app.toast(L10n.t("No compatible cards found in file"), isError: true) }
                 }
             }
         }
@@ -181,7 +189,7 @@ struct SavedCardsView: View {
                 .foregroundStyle(card.tagType.frequency == .lf ? .blue : .green)
                 .frame(width: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(card.name).font(.headline)
+                Text(card.name).font(.headline).foregroundStyle(.primary)
                 Text("\(card.displayType) · \(card.uidData.hexSpaced.isEmpty ? card.uid.uppercased() : card.uidData.hexSpaced)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -240,7 +248,7 @@ struct CardDetailView: View {
                                     : candidate.data)
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(candidate.name).font(.headline)
+                                Text(candidate.name).font(.headline).foregroundStyle(.primary)
                                 Text("\(candidate.displayType) · \(candidate.data.count) \(L10n.t("Blocks"))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -360,6 +368,7 @@ struct CardDetailView: View {
                     }
                 } label: {
                     AccentLabel(L10n.t("Dump editor"), "square.and.pencil")
+                        .foregroundStyle(.primary)
                 }
 
                 Button {
@@ -417,7 +426,7 @@ struct CardDetailView: View {
 
     private var applySheet: some View {
         NavigationStack {
-            List(0..<8, id: \.self) { slot in
+            List(0..<app.slotCount, id: \.self) { slot in
                 Button {
                     apply(to: slot)
                 } label: {
@@ -438,7 +447,8 @@ struct CardDetailView: View {
             .navigationTitle(L10n.t("Choose slot"))
             .navigationBarTitleDisplayMode(.inline)
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func apply(to slot: Int) {
@@ -466,9 +476,9 @@ struct CardDetailView: View {
     private func duplicateCard() {
         var copy = card
         copy.id = UUID()
-        copy.name = card.name + " 副本"
+        copy.name = card.name + " " + L10n.t("Copy")
         store.add(copy)
-        message = L10n.t("Card updated")
+        app.toast(L10n.t("Copy"))
     }
 
     private var editSheet: some View {
@@ -497,7 +507,8 @@ struct CardDetailView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private var saveAsSheet: some View {
@@ -539,7 +550,8 @@ struct CardDetailView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func export(json: Bool) {
@@ -605,7 +617,7 @@ struct DictionaryManagerView: View {
                                 Image(systemName: selection.contains(dict.id) ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(selection.contains(dict.id) ? Color.accentColor : Color(.systemGray3))
                                 VStack(alignment: .leading) {
-                                    Text(dict.name).font(.headline)
+                                    Text(dict.name).font(.headline).foregroundStyle(.primary)
                                     Text("\(dict.keys.count) \(L10n.t("keys"))")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
@@ -617,7 +629,7 @@ struct DictionaryManagerView: View {
                         DictionaryDetailView(dictionary: dict)
                     } label: {
                         VStack(alignment: .leading) {
-                            Text(dict.name).font(.headline)
+                            Text(dict.name).font(.headline).foregroundStyle(.primary)
                             Text("\(dict.keys.count) \(L10n.t("keys"))")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -634,8 +646,10 @@ struct DictionaryManagerView: View {
             ToolbarItem(placement: .topBarLeading) {
                 if selectMode {
                     Button(L10n.t("Cancel")) { exitSelectMode() }
+                        .foregroundStyle(.primary)
                 } else {
                     Button(L10n.t("Select")) { selectMode = true }
+                        .foregroundStyle(.primary)
                 }
             }
             ToolbarItem(placement: .topBarLeading) {
@@ -652,7 +666,7 @@ struct DictionaryManagerView: View {
                     Button("\(L10n.t("Delete")) (\(selection.count))", role: .destructive) {
                         confirmBatchDelete = true
                     }
-                    .tint(themeAccent)
+                    .foregroundStyle(.primary)
                     .disabled(selection.isEmpty)
                 } else {
                     Button {
@@ -762,6 +776,7 @@ struct DictionaryDetailView: View {
                 .font(.system(size: 13, design: .monospaced))
         }
         .navigationTitle(dictionary.name)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

@@ -149,6 +149,16 @@ enum ChameleonCommand: UInt16 {
     case mf1GetPrngType = 4040
     case mf1SetPrngType = 4041
 
+    // Mocha custom-firmware slot polling (official firmware answers 0x67
+    // STATUS_INVALID_CMD -> treated as unsupported by the callers).
+    case getMochaIdentity = 1100
+    case getPollingEnable = 1101
+    case setPollingEnable = 1102
+    case getPollingInterval = 1103
+    case setPollingInterval = 1104
+    case getSlotPollingSkip = 1107
+    case setSlotPollingSkip = 1108
+
     // lf emulator
     case setEM410XemulatorID = 5000
     case getEM410XemulatorID = 5001
@@ -389,6 +399,9 @@ enum ChameleonDevice: String {
     case ultra, lite
 
     var displayName: String { self == .ultra ? "Ultra" : "Lite" }
+
+    /// Emulated card slots the device exposes: Ultra has 8, Lite 2.
+    var slotCount: Int { self == .ultra ? 8 : 2 }
 }
 
 // MARK: - Message structs

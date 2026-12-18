@@ -29,35 +29,44 @@ struct WriteCardView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                ErrorBanner(message: $error)
-                if let message {
-                    GlassCard {
-                        Label(message, systemImage: "checkmark.circle.fill")
+        List {
+            if error != nil {
+                Section {
+                    ErrorBanner(message: $error)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                        .listRowSeparator(.hidden)
+                }
+            }
+            if let message {
+                Section {
+                    Label {
+                        Text(message).foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     }
                 }
+            }
 
-                if !app.isConnected {
-                    GlassCard {
-                        Label(L10n.t("Connect a Chameleon device first (Home tab)."), systemImage: "antenna.radiowaves.left.and.right.slash")
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
+            if !app.isConnected {
+                Section {
+                    Label(L10n.t("Connect a Chameleon device first (Home tab)."), systemImage: "antenna.radiowaves.left.and.right.slash")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
                     Picker(L10n.t("Mode"), selection: $mode) {
                         ForEach(WriteMode.allCases) { Text(L10n.t($0.rawValue)).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                }
 
-                    switch mode {
-                    case .mifareDump: mifareDumpSection
-                    case .uidWrite: uidWriteSection
-                    case .lfClone: lfCloneSection
-                    }
+                switch mode {
+                case .mifareDump: mifareDumpSection
+                case .uidWrite: uidWriteSection
+                case .lfClone: lfCloneSection
                 }
             }
-            .padding()
         }
         .navigationTitle(L10n.t("Write card"))
         .disabled(writing)
@@ -75,13 +84,46 @@ struct WriteCardView: View {
         }
     }
 
+    /// One clearly-labelled radio row per Gen mode (a two-word segmented
+    /// control hid the difference between the write strategies).
+    private func magicOption(_ type: MagicType, icon: String, desc: String) -> some View {
+        Button {
+            Haptics.light()
+            magicType = type
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: magicType == type ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(magicType == type ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .font(.system(size: 18))
+                Image(systemName: icon)
+                    .foregroundStyle(.tint)
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .background(.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.t(type.rawValue))
+                        .font(.subheadline.weight(.semibold))
+                    Text(desc)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(magicType == type ? AnyShapeStyle(.tint.opacity(0.10)) : AnyShapeStyle(.quaternary.opacity(0.35))))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(magicType == type ? AnyShapeStyle(.tint.opacity(0.6)) : AnyShapeStyle(.clear), lineWidth: 1.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - Mifare dump
 
     private var mifareDumpSection: some View {
-        VStack(spacing: 16) {
-            GlassCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(L10n.t("Source card")).font(.headline)
+        Section {
                     if store.cards.filter({ $0.isMifareClassic }).isEmpty {
                         Text(L10n.t("No saved Mifare Classic cards. Read one first."))
                             .font(.footnote).foregroundStyle(.secondary)
@@ -93,10 +135,10 @@ struct WriteCardView: View {
                         }
                         .pickerStyle(.menu)
 
-                        Picker(L10n.t("Card type"), selection: $magicType) {
-                            ForEach(MagicType.allCases) { Text(L10n.t($0.rawValue)).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
+                        magicOption(.gen1, icon: "wand.and.stars",
+                                    desc: L10n.t("Magic-card mode, no keys needed - writes UID and dump directly."))
+                        magicOption(.gen2, icon: "key.horizontal.fill",
+                                    desc: L10n.t("Classic mode - needs Key A to authenticate before writing."))
 
                         if magicType == .gen2 {
                             HStack {
@@ -115,10 +157,11 @@ struct WriteCardView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
                         .disabled(selectedCard == nil || writing)
                     }
-                }
-            }
+        } header: {
+            Text(L10n.t("Source card"))
         }
     }
 
@@ -176,11 +219,7 @@ struct WriteCardView: View {
     // MARK: - UID write
 
     private var uidWriteSection: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(L10n.t("Write UID (Gen1 magic card)")).font(.headline)
-                Text(L10n.t("4 or 7 byte hex UID. Block 0 is rebuilt from UID/SAK/ATQA."))
-                    .font(.footnote).foregroundStyle(.secondary)
+        Section {
                 TextField("04 A2 B3 C4 D5 E6", text: $newUID)
                     .font(.system(size: 15, design: .monospaced))
                     .autocorrectionDisabled()
@@ -192,8 +231,12 @@ struct WriteCardView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .disabled(writing)
-            }
+        } header: {
+            Text(L10n.t("Write UID (Gen1 magic card)"))
+        } footer: {
+            Text(L10n.t("4 or 7 byte hex UID. Block 0 is rebuilt from UID/SAK/ATQA."))
         }
     }
 
@@ -242,9 +285,7 @@ struct WriteCardView: View {
     // MARK: - LF clone
 
     private var lfCloneSection: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(L10n.t("Clone LF card to T55xx")).font(.headline)
+        Section {
                 if store.cards.filter({ $0.tagType.frequency == .lf }).isEmpty {
                     Text(L10n.t("No saved LF cards. Read one first."))
                         .font(.footnote).foregroundStyle(.secondary)
@@ -262,9 +303,11 @@ struct WriteCardView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(selectedCard == nil || writing)
                 }
-            }
+        } header: {
+            Text(L10n.t("Clone LF card to T55xx"))
         }
     }
 

@@ -25,14 +25,23 @@ final class AppModel: ObservableObject {
 
     var displayDeviceName: String { deviceNickname.isEmpty ? deviceName : deviceNickname }
 
-    @Published var activeSlot = 0
-    @Published var slotTypes: [SlotTypes] = Array(repeating: SlotTypes(), count: 8)
-    @Published var slotEnabled: [EnabledSlotInfo] = Array(repeating: EnabledSlotInfo(), count: 8)
-    @Published var slotNames: [SlotNames] = Array(repeating: SlotNames(), count: 8)
+    /// Root tab index (0 Home / 1 Read / 2 Cards / 3 Write / 4 Settings).
+    /// The dashboard's task rows jump straight to the tool they name.
+    @Published var selectedTab = 0
 
-    /// User aliases for slots 0...7, stored per device address (app-side,
-    /// independent of the device's own tag nicknames).
-    @Published var slotAliases: [String] = Array(repeating: "", count: 8)
+    @Published var activeSlot = 0
+    /// Slots the connected device actually has (official: 8, Mocha firmware: 16).
+    @Published var slotCount = 8
+    /// True when the connected device runs the Mocha custom firmware
+    /// (field-triggered slot polling, opcodes 1100-1108).
+    @Published var mochaSupported = false
+    @Published var slotTypes: [SlotTypes] = Array(repeating: SlotTypes(), count: 16)
+    @Published var slotEnabled: [EnabledSlotInfo] = Array(repeating: EnabledSlotInfo(), count: 16)
+    @Published var slotNames: [SlotNames] = Array(repeating: SlotNames(), count: 16)
+
+    /// User aliases for the device's slots, stored per device address (app-side,
+    /// independent of the device's own tag nicknames). Fixed to 16 entries.
+    @Published var slotAliases: [String] = Array(repeating: "", count: 16)
     static let slotAliasesStoreKey = "deviceSlotAliases"
 
     /// Back button on the dashboard: show the device list page WITHOUT
@@ -41,11 +50,24 @@ final class AppModel: ObservableObject {
 
     @Published var dfuProgress: Double? = nil
     @Published var logLines: [String] = []
-    @Published var lastError: String?
+    @Published var lastError: String? {
+        didSet {
+            // Surface every model-level failure as the app-wide toast.
+            if let lastError, lastError != oldValue {
+                lastToast = Toast(text: lastError, isError: true)
+            }
+        }
+    }
+    /// Transient top banner (3 s), shown app-wide via `.appToast()`.
+    struct Toast: Equatable { let id = UUID(); let text: String; let isError: Bool }
+    @Published var lastToast: Toast?
+    func toast(_ text: String, isError: Bool = false) { lastToast = Toast(text: text, isError: isError) }
 
     let ble = BLEManager()
     let store = CardStore()
     let firmwareStore = FirmwareStore()
+    /// Electronic fence: entering a bound region pushes its card to the device.
+    let geofence = GeofenceManager()
     private(set) var communicator: ChameleonCommunicator?
     private var cancellables: [AnyCancellable] = []
 
@@ -54,6 +76,21 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     private init() {
+        // Electronic fence: sink + (re)registration run from the very start,
+        // probeInsideNow inside refreshMonitoring does the "am I already in a
+        // region?" check and reports its verdict into geofence.statusText.
+        geofence.onRegionEnter = { [weak self] regionId, forced in
+            self?.handleRegionEnter(regionId, forceWrite: forced)
+        }
+        // Every fence decision (probe verdicts, swallowed replays, dismissed
+        // ghost events) lands in the in-app Logs tab — silence was the bug.
+        geofence.onEventLog = { [weak self] s in
+            self?.appendLog("Fence: \(s)")
+        }
+        // Register at launch even before the UI exists: system ENTER events
+        // can wake a killed app, and fireEnter requires the id to be in
+        // `registered` (empty on a cold background start without this).
+        geofence.refreshMonitoring()
         ble.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         ble.onDisconnected = { [weak self] in
@@ -137,6 +174,86 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - Electronic fence (region enter -> load bound card)
+
+    /// Which card payload the app last wrote into each device slot — stored as
+    /// a content fingerprint (id + tag + UID + full dump hash), not just the
+    /// card id, so editing a dump or importing a same-id card invalidates it.
+    /// The firmware cannot report "which saved card sits in slot N" for Mifare,
+    /// so this is our own bookkeeping, updated at every choke point
+    /// (applyCardToSlot and the slot-clear/reset paths). It is only trusted to
+    /// SKIP writes for background CoreLocation events — every user-initiated
+    /// check (toggle, save, connect, 「立即自检」) re-writes unconditionally,
+    /// because a stale ledger must never block the card from landing.
+    static let slotCardMapKey = "slotCardMap"
+
+    /// FNV-1a over the card payload — stable across launches (unlike hashValue,
+    /// which is seeded per process).
+    private func cardStamp(_ card: CardSave) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in card.binaryDump { h ^= UInt64(byte); h = h &* 0x100_0000_01b3 }
+        for byte in card.uidData { h ^= UInt64(byte); h = h &* 0x100_0000_01b3 }
+        return "\(card.id.uuidString)|\(card.tag)|\(String(h, radix: 16))"
+    }
+
+    private func slotCardStamp(slot: Int) -> String? {
+        (UserDefaults.standard.dictionary(forKey: Self.slotCardMapKey) as? [String: String])?[String(slot)]
+    }
+
+    private func rememberSlotCard(_ card: CardSave, slot: Int) {
+        var map = UserDefaults.standard.dictionary(forKey: Self.slotCardMapKey) as? [String: String] ?? [:]
+        map[String(slot)] = cardStamp(card)
+        UserDefaults.standard.set(map, forKey: Self.slotCardMapKey)
+    }
+
+    func clearSlotCard(_ slot: Int) {
+        var map = UserDefaults.standard.dictionary(forKey: Self.slotCardMapKey) as? [String: String] ?? [:]
+        guard map.removeValue(forKey: String(slot)) != nil else { return }
+        UserDefaults.standard.set(map, forKey: Self.slotCardMapKey)
+    }
+
+    func clearAllSlotCards() {
+        UserDefaults.standard.removeObject(forKey: Self.slotCardMapKey)
+    }
+
+    private func handleRegionEnter(_ regionId: UUID, forceWrite: Bool = false) {
+        guard isConnected, let communicator else {
+            appendLog("电子围栏：进入区域，但设备未连接")
+            geofence.statusText = L10n.t("Fence: device not connected")
+            return
+        }
+        guard let region = GeoRegionStore.load().first(where: { $0.id == regionId }),
+              let card = store.cards.first(where: { $0.id == region.cardId }) else {
+            appendLog("电子围栏：区域绑定的卡片已不存在")
+            geofence.statusText = L10n.t("Fence: bound card missing")
+            return
+        }
+        Task { @MainActor in
+            // The device's own buttons switch the active slot without telling
+            // the app — always re-read the LIVE slot before deciding or
+            // writing, or the fence writes to a stale slot and the card the
+            // user is looking at stays empty forever.
+            if let live = try? await communicator.getActiveSlot() { activeSlot = live }
+            let slot = activeSlot
+            if !forceWrite, slotCardStamp(slot: slot) == cardStamp(card) {
+                appendLog("电子围栏：卡槽 \(slot + 1) 已是「\(card.name)」，无需重复写入")
+                geofence.statusText = L10n.t("Fence: active card already matches")
+                    + "（\(L10n.t("Slot")) \(slot + 1) · \(card.name)）"
+                return
+            }
+            do {
+                try await applyCardToSlot(card, slot: slot)
+                appendLog("电子围栏：已载入「\(card.name)」到卡槽 \(slot + 1)（\(region.name)）")
+                geofence.statusText = "\(L10n.t("Fence: card loaded"))「\(card.name)」"
+                    + "（\(L10n.t("Slot")) \(slot + 1)）"
+            } catch {
+                appendLog("电子围栏：载入「\(card.name)」失败 \(error.localizedDescription)")
+                geofence.statusText = "\(L10n.t("Fence: card load failed")) \(error.localizedDescription)"
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: - Device registry (user-editable names)
 
     /// Stable identity for a device: BLE address once known, else the
@@ -210,15 +327,15 @@ final class AppModel: ObservableObject {
     func loadSlotAliases(for address: String) -> [String] {
         let all = UserDefaults.standard.dictionary(forKey: Self.slotAliasesStoreKey) as? [String: [String]] ?? [:]
         var list = all[address] ?? []
-        while list.count < 8 { list.append("") }
-        return Array(list.prefix(8))
+        while list.count < 16 { list.append("") }
+        return Array(list.prefix(16))
     }
 
     func setSlotAlias(_ slot: Int, _ rawName: String) {
-        guard slot >= 0, slot < 8, !deviceKey.isEmpty else { return }
+        guard slot >= 0, slot < 16, !deviceKey.isEmpty else { return }
         var all = UserDefaults.standard.dictionary(forKey: Self.slotAliasesStoreKey) as? [String: [String]] ?? [:]
-        var list = all[deviceKey] ?? Array(repeating: "", count: 8)
-        while list.count < 8 { list.append("") }
+        var list = all[deviceKey] ?? Array(repeating: "", count: 16)
+        while list.count < 16 { list.append("") }
         list[slot] = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         all[deviceKey] = list
         UserDefaults.standard.set(all, forKey: Self.slotAliasesStoreKey)
@@ -371,6 +488,16 @@ final class AppModel: ObservableObject {
             showDeviceList = false
             updateLiveActivity()
             appendLog("Connected to Chameleon \(deviceType.displayName) (fw \(numToVersionCode(version.version)))")
+            // Mocha custom firmware? (official answers 0x67 -> empty identity)
+            if let id = try? await communicator.getMochaIdentity(), id.hasPrefix("Mocha") {
+                mochaSupported = true
+                appendLog("Mocha firmware detected: \(id)")
+            } else {
+                mochaSupported = false
+            }
+            // fence re-check on every fresh connection (clears the 30 s dedup
+            // window so an already-inside region writes immediately)
+            geofence.refreshAfterConnect()
         } catch {
             if cancelRequested { return }
             lastError = "Device handshake failed: \(error.localizedDescription)"
@@ -398,9 +525,19 @@ final class AppModel: ObservableObject {
     func refreshSlots() async throws {
         guard let communicator else { return }
         activeSlot = try await communicator.getActiveSlot()
-        if let types = try? await communicator.getSlotTagTypes() { slotTypes = types }
-        if let enabled = try? await communicator.getEnabledSlots() { slotEnabled = enabled }
-        if let names = try? await communicator.getSlotTagNames() { slotNames = names }
+        func pad<T>(_ list: [T], _ fill: () -> T) -> [T] {
+            var l = list
+            while l.count < 16 { l.append(fill()) }
+            return l
+        }
+        if let types = try? await communicator.getSlotTagTypes() {
+            slotTypes = pad(types, SlotTypes.init)
+            // Official firmware answers 8 entries, Mocha firmware 16; never
+            // trust a smaller count than the device type advertises.
+            slotCount = max(ChameleonCommunicator.maxSlotCount / 2, min(16, types.count))
+        }
+        if let enabled = try? await communicator.getEnabledSlots() { slotEnabled = pad(enabled, EnabledSlotInfo.init) }
+        if let names = try? await communicator.getSlotTagNames() { slotNames = pad(names, SlotNames.init) }
         updateLiveActivity()
     }
 
@@ -475,6 +612,7 @@ final class AppModel: ObservableObject {
         }
 
         try await communicator.enableSlot(slot, frequency: frequency, status: true)
+        rememberSlotCard(card, slot: slot)
         try await refreshSlots()
     }
 
@@ -546,6 +684,7 @@ final class AppModel: ObservableObject {
 
     private func handleDisconnect() {
         communicator = nil
+        mochaSupported = false
         if connectionState == .dfuMode {
             appendLog("DFU connection lost")
         }

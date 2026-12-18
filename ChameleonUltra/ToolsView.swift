@@ -12,26 +12,27 @@ struct ToolsView: View {
                 NavigationLink {
                     SniffingView(isLF: true)
                 } label: {
-                    Label(L10n.t("LF sniffing (125 kHz)"), systemImage: "waveform.path")
-                        .foregroundStyle(.blue)
+                    Label { Text(L10n.t("LF sniffing (125 kHz)")).foregroundStyle(.primary) }
+                        icon: { Image(systemName: "waveform.path") }
                 }
                 NavigationLink {
                     SniffingView(isLF: false)
                 } label: {
-                    Label(L10n.t("HF sniffing (13.56 MHz)"), systemImage: "dot.radiowaves.left.and.right")
-                        .foregroundStyle(.green)
+                    Label { Text(L10n.t("HF sniffing (13.56 MHz)")).foregroundStyle(.primary) }
+                        icon: { Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.green) }
                 }
             }
             Section(L10n.t("Tag tools")) {
                 NavigationLink {
                     T55XXPasswordCleanerView()
                 } label: {
-                    Label(L10n.t("T55xx password cleaner"), systemImage: "password")
+                    Label { Text(L10n.t("T55xx password cleaner")).foregroundStyle(.primary) }
+                        icon: { Image(systemName: "password") }
                 }
                 NavigationLink {
                     DictionaryDownloadView()
                 } label: {
-                    Text(L10n.t("Dictionary download"))
+                    Text(L10n.t("Dictionary download")).foregroundStyle(.primary)
                 }
             }
             Section {
@@ -75,7 +76,7 @@ struct SniffingView: View {
                             Label(running ? L10n.t("Sniffing…") : L10n.t("Start sniff"), systemImage: "record.circle")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .lgTile(prominent: true)
                         .disabled(running || !app.isConnected)
                     }
                 }
@@ -105,7 +106,7 @@ struct SniffingView: View {
             }
             .padding()
         }
-        .navigationTitle(isLF ? "LF sniffing" : "HF sniffing")
+        .navigationTitle(isLF ? L10n.t("LF sniffing") : L10n.t("HF sniffing"))
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -158,10 +159,17 @@ struct T55XXPasswordCleanerView: View {
                 .disabled(busy)
             }
             if let message {
-                Section { Label(message, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                Section {
+                    Label {
+                        Text(message).foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                }
             }
             if let error {
-                Section { Text(error).foregroundStyle(.red) }
+                Section { Text(error).foregroundStyle(.primary) }
             }
         }
         .navigationTitle(L10n.t("T55xx cleaner"))
@@ -243,7 +251,7 @@ struct DictionaryDownloadView: View {
             } else if isDownloaded {
                 Text(L10n.t("Downloaded"))
                     .font(.caption)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.primary)
             } else {
                 Button {
                     download(index)
@@ -253,7 +261,7 @@ struct DictionaryDownloadView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(themeAccent.opacity(0.15), in: Capsule())
-                        .foregroundStyle(themeAccent)
+                        .foregroundStyle(.primary)
                 }
                 .buttonStyle(.plain)
             }

@@ -56,26 +56,31 @@ struct ReadCardView: View {
     private var communicator: ChameleonCommunicator? { app.communicator }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                ErrorBanner(message: $error)
+        List {
+            if error != nil {
+                Section {
+                    ErrorBanner(message: $error)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                        .listRowSeparator(.hidden)
+                }
+            }
 
-                if !app.isConnected {
-                    GlassCard {
-                        Label(L10n.t("Connect a Chameleon device first (Home tab)."), systemImage: "antenna.radiowaves.left.and.right.slash")
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
+            if !app.isConnected {
+                Section {
+                    Label(L10n.t("Connect a Chameleon device first (Home tab)."), systemImage: "antenna.radiowaves.left.and.right.slash")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
                     Picker(L10n.t("Frequency"), selection: $frequency) {
                         Text(L10n.t("HF 13.56 MHz")).tag(TagFrequency.hf)
                         Text(L10n.t("LF 125 kHz")).tag(TagFrequency.lf)
                     }
                     .pickerStyle(.segmented)
-
-                    if frequency == .hf { hfSection } else { lfSection }
                 }
+
+                if frequency == .hf { hfSections } else { lfSections }
             }
-            .padding()
         }
         .navigationTitle(L10n.t("Read card"))
         .onDisappear {
@@ -101,50 +106,46 @@ struct ReadCardView: View {
 
     // MARK: Continuous scan
 
-    private var continuousScanCard: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(L10n.t("Continuous scan"), isOn: Binding(
-                    get: { continuous },
-                    set: { _ in toggleContinuous() }))
-                Text(L10n.t("Place a HF tag on the Chameleon antenna"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if !foundCards.isEmpty {
-                    Divider()
-                    ForEach(Array(foundCards.enumerated()), id: \.offset) { _, found in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(found.uid.hexSpaced)
-                                    .font(.system(size: 14, weight: .medium, design: .monospaced))
-                                Text("SAK \(String(format: "%02X", found.sak)) · ATQA \(found.atqa.hexSpaced)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if savedUIDs.contains(found.uid.hex) {
-                                Label(L10n.t("Saved"), systemImage: "checkmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
-                            } else {
-                                Button {
-                                    saveUIDOnly(card: found, type: .unknown)
-                                } label: {
-                                    Text(L10n.t("Save UID only"))
-                                        .font(.caption.weight(.medium))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(themeAccent.opacity(0.15), in: Capsule())
-                                        .foregroundStyle(themeAccent)
-                                }
-                                .buttonStyle(.plain)
-                            }
+    private var continuousSection: some View {
+        Section {
+            Toggle(L10n.t("Continuous scan"), isOn: Binding(
+                get: { continuous },
+                set: { _ in toggleContinuous() }))
+            if !foundCards.isEmpty {
+                ForEach(Array(foundCards.enumerated()), id: \.offset) { _, found in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(found.uid.hexSpaced)
+                                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                            Text("SAK \(String(format: "%02X", found.sak)) · ATQA \(found.atqa.hexSpaced)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 2)
+                        Spacer()
+                        if savedUIDs.contains(found.uid.hex) {
+                            Label {
+                                Text(L10n.t("Saved")).foregroundStyle(.primary)
+                            } icon: {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                            }
+                                .font(.caption)
+                        } else {
+                            Button {
+                                saveUIDOnly(card: found, type: .unknown)
+                            } label: {
+                                Text(L10n.t("Save UID only"))
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .foregroundStyle(.primary)
+                            .controlSize(.small)
+                        }
                     }
                 }
             }
+        } header: {
+            Text(L10n.t("Continuous scan"))
         }
     }
 
@@ -166,6 +167,9 @@ struct ReadCardView: View {
                         if let found = try await communicator?.scan14443aTag(),
                            !foundCards.contains(where: { $0.uid == found.uid }) {
                             foundCards.append(found)
+                            // Completion feedback fires the same frame the
+                            // row appears (apple-design: causality + harmony).
+                            Haptics.success()
                         }
                         try await Task.sleep(nanoseconds: 800_000_000)
                     }
@@ -190,36 +194,28 @@ struct ReadCardView: View {
         savedUIDs.insert(found.uid.hex)
     }
 
-    private var hfSection: some View {
-        VStack(spacing: 16) {
-            // the read button is always available — reading can be repeated any time
-            GlassCard {
-                VStack(spacing: 12) {
-                    Image(systemName: "creditcard.viewfinder")
-                        .font(.system(size: 40))
-                        .foregroundStyle(.tint)
-                    Text(L10n.t("Place a HF tag on the Chameleon antenna"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button {
-                        Task { await readHF() }
-                    } label: {
-                        Label(readButtonTitle, systemImage: "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(phase == .scanning || phase == .checkingKeys || phase == .dumping || continuous)
-                }
+    @ViewBuilder private var hfSections: some View {
+        Section {
+            Text(L10n.t("Place a HF tag on the Chameleon antenna"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                Task { await readHF() }
+            } label: {
+                Label(readButtonTitle, systemImage: "play.fill")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(phase == .scanning || phase == .checkingKeys || phase == .dumping || continuous)
+        } header: {
+            Text(L10n.t("Scan"))
+        }
 
-            continuousScanCard
+        continuousSection
 
-            if let card, phase != .idle, phase != .scanning {
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("ISO14443A")
-                            .font(.headline)
+        if let card, phase != .idle, phase != .scanning {
+            Section {
                         row("UID", card.uid.hexSpaced)
                         row("SAK", String(format: "%02X", card.sak))
                         row("ATQA", card.atqa.hexSpaced)
@@ -234,27 +230,22 @@ struct ReadCardView: View {
                             row("Version", mfuVersion.hexSpaced)
                         }
 
-                        Divider()
-
-                        Button {
-                            saveUIDOnly(card: card,
-                                        type: isMifareClassic ? tagType : (mfuTypeDetermined == .unknown ? .unknown : mfuTypeDetermined))
-                        } label: {
-                            Label(L10n.t("Save UID only"), systemImage: "person.crop.circle.badge.checkmark")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                Button {
+                    saveUIDOnly(card: card,
+                                type: isMifareClassic ? tagType : (mfuTypeDetermined == .unknown ? .unknown : mfuTypeDetermined))
+                } label: {
+                    Label(L10n.t("Save UID only"), systemImage: "person.crop.circle.badge.checkmark")
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.bordered)
+                .foregroundStyle(.primary)
+            } header: {
+                Text("ISO14443A")
             }
+        }
 
-            if let recoveryModel {
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        // SegmentedProgress carries its own right-aligned
-                        // percentage, so no separate caption here.
-                        Text(L10n.t("Key recovery"))
-                            .font(.headline)
+        if let recoveryModel {
+            Section {
                         if let progress = recoveryModel.keyCheckProgress {
                             SegmentedProgress(progress: progress, count: 14)
                         }
@@ -264,18 +255,13 @@ struct ReadCardView: View {
                         KeyCheckGridView(recovery: recoveryModel)
 
                         if phase == .cardFound || phase == .checkingKeys {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Picker(L10n.t("Additional key dictionary"), selection: $selectedDictionaryID) {
-                                    Text(L10n.t("None")).tag(UUID?.none)
-                                    ForEach(mifareDictionaries) { dict in
-                                        Text("\(dict.name) (\(dict.keys.count))").tag(UUID?.some(dict.id))
-                                    }
+                            Picker(L10n.t("Additional key dictionary"), selection: $selectedDictionaryID) {
+                                Text(L10n.t("None")).tag(UUID?.none)
+                                ForEach(mifareDictionaries) { dict in
+                                    Text("\(dict.name) (\(dict.keys.count))").tag(UUID?.some(dict.id))
                                 }
-                                Toggle(L10n.t("Skip default keys"), isOn: $skipDefaultDictionary)
                             }
-                            .font(.subheadline)
-                            .padding(10)
-                            .background(Color(.systemBackground).opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+                            Toggle(L10n.t("Skip default keys"), isOn: $skipDefaultDictionary)
 
                             Button {
                                 checkTask = Task { await checkKeys(autoDump: true) }
@@ -284,21 +270,10 @@ struct ReadCardView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
                             .disabled(phase == .checkingKeys)
                         }
 
-                        if phase == .checkingKeys || phase == .dumping {
-                            Button {
-                                checkTask?.cancel()
-                                checkTask = nil
-                            } label: {
-                                Label(L10n.t("Stop"), systemImage: "stop.circle.fill")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(themeAccent)
-                        }
 
                         if phase == .dumping {
                             HStack { SegmentedProgress(progress: recoveryModel.dumpProgress, count: 14); Text(L10n.t("Dumping…")) }
@@ -313,6 +288,7 @@ struct ReadCardView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
 
                             Menu {
                                 Button {
@@ -330,16 +306,15 @@ struct ReadCardView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
+                            .foregroundStyle(.primary)
                         }
-                    }
-                }
+            } header: {
+                Text(L10n.t("Key recovery"))
             }
+        }
 
-            if !mfuPages.isEmpty && !isMifareClassic {
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(L10n.t("Dump")) (\(mfuPages.count) \(L10n.t("pages")))")
-                            .font(.headline)
+        if !mfuPages.isEmpty && !isMifareClassic {
+            Section {
                         HexDumpView(blocks: mfuPages, blockSize: 4)
                         if phase == .done {
                             Button {
@@ -350,9 +325,10 @@ struct ReadCardView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
                         }
-                    }
-                }
+            } header: {
+                Text("\(L10n.t("Dump")) (\(mfuPages.count) \(L10n.t("pages")))")
             }
         }
     }
@@ -399,10 +375,12 @@ struct ReadCardView: View {
             }
             guard let found = try await communicator.scan14443aTag() else {
                 error = L10n.t("No tag found")
+                Haptics.error()
                 phase = .idle
                 return
             }
             card = found
+            Haptics.success()
 
             let mifare = try await communicator.detectMf1Support()
             isMifareClassic = mifare
@@ -457,48 +435,41 @@ struct ReadCardView: View {
 
     // MARK: LF
 
-    private var lfSection: some View {
-        VStack(spacing: 16) {
-            if phase == .idle || phase == .scanning {
-                GlassCard {
-                    VStack(spacing: 12) {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .font(.system(size: 40))
-                            .foregroundStyle(.tint)
-                        Text(L10n.t("Place a LF tag on the Chameleon antenna"))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        Button {
-                            Task { await readLF() }
-                        } label: {
-                            Label(phase == .scanning ? L10n.t("Reading…") : L10n.t("Read tag"), systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(phase == .scanning)
-                    }
-                }
+    @ViewBuilder private var lfSections: some View {
+        Section {
+            Text(L10n.t("Place a LF tag on the Chameleon antenna"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                Task { await readLF() }
+            } label: {
+                Label(phase == .scanning ? L10n.t("Reading…") : L10n.t("Read tag"), systemImage: "play.fill")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(phase == .scanning)
+        } header: {
+            Text(L10n.t("Scan"))
+        }
 
-            if let lfCard {
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(lfCard.type.displayName).font(.headline)
-                        row("UID", lfCard.uid)
-                        if !lfDetail.isEmpty {
-                            row("Info", lfDetail)
-                        }
-                        Button {
-                            saveName = "\(lfCard.uid) \(lfCard.type.displayName)"
-                            showSaveSheet = true
-                        } label: {
-                            Label(L10n.t("Save card"), systemImage: "square.and.arrow.down.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
+        if let lfCard {
+            Section {
+                row("UID", lfCard.uid)
+                if !lfDetail.isEmpty {
+                    row("Info", lfDetail)
                 }
+                Button {
+                    saveName = "\(lfCard.uid) \(lfCard.type.displayName)"
+                    showSaveSheet = true
+                } label: {
+                    Label(L10n.t("Save card"), systemImage: "square.and.arrow.down.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            } header: {
+                Text(lfCard.type.displayName)
             }
         }
     }
@@ -527,6 +498,7 @@ struct ReadCardView: View {
                 lfCard = (io.type, io.uid.hexSpaced)
             } else {
                 error = L10n.t("No LF tag found")
+                Haptics.error()
             }
         } catch {
             self.error = error.localizedDescription
@@ -548,16 +520,17 @@ struct ReadCardView: View {
             .navigationTitle(L10n.t("Save card"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showSaveSheet = false } }
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.t("Cancel")) { showSaveSheet = false } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button(L10n.t("Save")) {
                         saveCard()
                         showSaveSheet = false
                     }
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private var defaultSaveNameContainsType: String {
